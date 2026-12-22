@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.WebView2/
+voiceglass_config.json
+voiceglass_history.json
+voiceglass_crash.log
+*.log
+.DS_Store
+Thumbs.db

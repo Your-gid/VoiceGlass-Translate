@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<title>VoiceGlass · Архив</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0d0d11;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    color: rgba(250, 250, 252, 0.96);
+    user-select: none;
+  }
+  .shell {
+    position: relative; width: 100%; height: 100%;
+    background: linear-gradient(160deg, #17171d 0%, #0d0d11 45%, #09090c 100%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    display: flex; flex-direction: column; padding: 12px 14px; gap: 8px;
+  }
+  .rz { position: fixed; z-index: 50; }
+  .rz-n { top: 0; left: 8px; right: 8px; height: 5px; cursor: n-resize; }
+  .rz-s { bottom: 0; left: 8px; right: 8px; height: 5px; cursor: s-resize; }
+  .rz-w { left: 0; top: 8px; bottom: 8px; width: 5px; cursor: w-resize; }
+  .rz-e { right: 0; top: 8px; bottom: 8px; width: 5px; cursor: e-resize; }
+  .rz-se { bottom: 0; right: 0; width: 12px; height: 12px; cursor: se-resize; }
+
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .drag { flex: 1; font-size: 13px; font-weight: 600; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button { font-family: inherit; color: #fff; border: none; cursor: pointer; }
+  .win-btn {
+    width: 26px; height: 26px; background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; font-size: 12px;
+  }
+  .win-btn:hover { background: rgba(255, 255, 255, 0.18); }
+
+  .chat-wrap { position: relative; flex: 1; min-height: 120px; display: flex; }
+  .chat {
+    flex: 1; background: rgba(6, 6, 9, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 12px;
+    padding: 9px 18px 9px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px;
+    user-select: text; scrollbar-width: none;
+  }
+  .chat::-webkit-scrollbar { display: none; }
+  .msg {
+    padding: 7px 10px; border-radius: 11px; font-size: 12px; line-height: 1.38;
+    border: 1px solid rgba(255, 255, 255, 0.12); max-width: 94%; word-wrap: break-word;
+  }
+  .msg.mic { align-self: flex-end; background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.24); }
+  .msg.sys { align-self: flex-start; background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.14); }
+  .msg-meta { font-size: 10px; color: rgba(190, 195, 205, 0.65); margin-bottom: 2px; }
+
+  .ai-card {
+    display: none; flex-direction: column; gap: 4px;
+    background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 11px; padding: 8px 10px; max-height: 140px; overflow-y: auto;
+    scrollbar-width: none; user-select: text;
+  }
+  .ai-card::-webkit-scrollbar { display: none; }
+  .ai-card.open { display: flex; }
+  .ai-head { display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: rgba(190, 195, 205, 0.7); }
+  .ai-body { font-size: 12px; line-height: 1.4; white-space: pre-wrap; }
+
+  .row { display: flex; gap: 6px; align-items: center; }
+  input[type="text"] {
+    width: 100%; background: rgba(10, 10, 14, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px;
+    color: #fff; padding: 7px 10px; font-size: 12px; font-family: inherit; outline: none;
+  }
+  input:focus { border-color: rgba(255, 255, 255, 0.5); }
+  .btn-glass {
+    padding: 7px 11px; border-radius: 10px;
+    background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="rz rz-n" onmousedown="ipcSend('archive_resize',{edge:'top'})"></div>
+  <div class="rz rz-s" onmousedown="ipcSend('archive_resize',{edge:'bottom'})"></div>
+  <div class="rz rz-w" onmousedown="ipcSend('archive_resize',{edge:'left'})"></div>
+  <div class="rz rz-e" onmousedown="ipcSend('archive_resize',{edge:'right'})"></div>
+  <div class="rz rz-se" onmousedown="ipcSend('archive_resize',{edge:'bottom-right'})"></div>
+
+  <div class="head">
+    <div id="arch-title" class="drag" onmousedown="if(event.button===0) ipcSend('archive_drag')">Архив созвона</div>
+    <button class="win-btn" onclick="ipcSend('archive_close')">✕</button>
+  </div>
+
+  <div class="chat-wrap">
+    <div id="arch-chat" class="chat"></div>
+  </div>
+</div>
+
+<script>
+/*__I18N_JS__*/
+let ARCH_LANG = "ru";
+function tr(key) {
+  const dict = window.VG_I18N || {};
+  return (dict[ARCH_LANG] && dict[ARCH_LANG][key]) || (dict.en && dict.en[key]) || (dict.ru && dict.ru[key]) || key;
+}
+window.setArchiveLang = function(lang) {
+  if (lang && window.VG_I18N && window.VG_I18N[lang]) {
+    ARCH_LANG = lang;
+  }
+  document.documentElement.lang = ARCH_LANG;
+  document.documentElement.dir = ARCH_LANG === "ar" ? "rtl" : "ltr";
+  const titleEl = document.getElementById("arch-title");
+  if (titleEl && !titleEl.dataset.hasRecordTitle) {
+    titleEl.textContent = tr("archive_title");
+  }
+};
+function ipcSend(cmd, args = {}) {
+  window.ipc.postMessage(JSON.stringify({ cmd, args }));
+}
+window.loadArchiveCall = function(record) {
+  const titleEl = document.getElementById("arch-title");
+  if (record.title) {
+    titleEl.dataset.hasRecordTitle = "1";
+    titleEl.textContent = record.title;
+  } else {
+    delete titleEl.dataset.hasRecordTitle;
+    titleEl.textContent = tr("archive_title");
+  }
+  const chat = document.getElementById("arch-chat");
+  chat.innerHTML = "";
+  for (const m of (record.messages || [])) {
+    const el = document.createElement("div");
+    el.className = "msg " + (m.sender === "mic" ? "mic" : "sys");
+    const meta = document.createElement("div");
+    meta.className = "msg-meta";
+    meta.textContent = m.sender === "mic" ? tr("you") : tr("partner_lbl");
+    const body = document.createElement("div");
+    body.className = "msg-body";
+    body.textContent = m.text;
+    el.appendChild(meta); el.appendChild(body);
+    chat.appendChild(el);
+  }
+};
+window.addEventListener("DOMContentLoaded", () => ipcSend("archive_ready"));
+</script>
+</body>
+</html>
