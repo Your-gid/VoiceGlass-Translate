@@ -29,6 +29,8 @@ pub struct EngineController {
     ws_status: Arc<Mutex<WsStatus>>,
     call_messages: Arc<Mutex<Vec<CallMessage>>>,
     call_title: Arc<Mutex<String>>,
+    continuing_call_id: Arc<Mutex<Option<String>>>,
+    pending_seed: Arc<Mutex<Option<CallRecord>>>,
     stop_tx: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     emit: EventEmitter,
 }
@@ -50,6 +52,8 @@ impl EngineController {
             })),
             call_messages: Arc::new(Mutex::new(Vec::new())),
             call_title: Arc::new(Mutex::new(String::new())),
+            continuing_call_id: Arc::new(Mutex::new(None)),
+            pending_seed: Arc::new(Mutex::new(None)),
             stop_tx: Arc::new(Mutex::new(None)),
             emit,
         }
@@ -57,6 +61,10 @@ impl EngineController {
 
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::Relaxed)
+    }
+
+    pub fn set_seed_call(&self, rec: Option<CallRecord>) {
+        *self.pending_seed.lock().unwrap() = rec;
     }
 
     pub fn set_muted(&self, channel: &str, muted: bool) {
@@ -99,7 +107,7 @@ impl EngineController {
             .filter(|k| !k.is_empty())
             .collect();
         if keys.is_empty() {
-            return Err("Добавьте хотя бы один Gemini API ключ в Настройках.".into());
+            return Err("Add at least one Gemini API key in Settings.".into());
         }
 
         self.running.store(true, Ordering::Relaxed);
@@ -108,6 +116,11 @@ impl EngineController {
         self.mic_translate_voice.store(false, Ordering::Relaxed);
         self.sys_translate_voice.store(false, Ordering::Relaxed);
         self.call_messages.lock().unwrap().clear();
+        *self.continuing_call_id.lock().unwrap() = None;
+        if let Some(seed) = self.pending_seed.lock().unwrap().take() {
+            *self.continuing_call_id.lock().unwrap() = Some(seed.id.clone());
+            *self.call_messages.lock().unwrap() = seed.messages.clone();
+        }
         *self.call_title.lock().unwrap() = format!(
             "{} ↔ {}",
             cfg.mic.src_lang.to_uppercase(),
@@ -219,15 +232,22 @@ impl EngineController {
                     .unwrap_or(0);
                 let title = self.call_title.lock().unwrap().clone();
                 let preview = msgs.first().map(|m| m.text.chars().take(48).collect::<String>()).unwrap_or_default();
-                hist.insert(
-                    0,
-                    CallRecord {
-                        id: format!("call_{ts}"),
-                        started_at: format!("{ts}"),
-                        title: if preview.is_empty() { title } else { format!("{title} · {preview}") },
-                        messages: msgs,
-                    },
-                );
+                let cont_id = self.continuing_call_id.lock().unwrap().take();
+                if let Some(pos) = cont_id.as_deref().and_then(|cid| hist.iter().position(|h| h.id == cid)) {
+                    let mut rec = hist.remove(pos);
+                    rec.messages = msgs;
+                    hist.insert(0, rec);
+                } else {
+                    hist.insert(
+                        0,
+                        CallRecord {
+                            id: format!("call_{ts}"),
+                            started_at: format!("{ts}"),
+                            title: if preview.is_empty() { title } else { format!("{title} · {preview}") },
+                            messages: msgs,
+                        },
+                    );
+                }
                 if hist.len() > 40 {
                     hist.truncate(40);
                 }
@@ -366,7 +386,7 @@ async fn run_channel(
         }
         Err(e) => {
             log_live(&format!("[{ch_name}] playback ERR: {e}"));
-            emit("error", json!({ "message": format!("Аудиовыход ({ch_name}): {e}") }));
+            emit("error", json!({ "message": format!("Audio output ({ch_name}): {e}") }));
             return;
         }
     };
@@ -387,7 +407,7 @@ async fn run_channel(
         }
         Err(e) => {
             log_live(&format!("[{ch_name}] capture ERR: {e}"));
-            emit("error", json!({ "message": format!("Аудиовход ({ch_name}): {e}") }));
+            emit("error", json!({ "message": format!("Audio input ({ch_name}): {e}") }));
             return;
         }
     };

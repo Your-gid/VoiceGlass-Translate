@@ -1129,6 +1129,19 @@ window.onVoiceGlassEvent = function(ev, payload) {
     setDot("mdot-mic", payload.ws.mic || "idle");
     setDot("mdot-sys", payload.ws.sys || "idle");
     updateMeters(payload.levels || {});
+  } else if (ev === "continue_call") {
+    const prevMsgs = (payload && payload.messages) || [];
+    (async () => {
+      if (!STATE.running) {
+        await toggleEngine();
+      }
+      for (const m of prevMsgs) {
+        if (!m || !m.text) continue;
+        const ch = m.sender === "mic" ? "mic" : "sys";
+        const lbl = ch === "mic" ? tr("you") : tr("partner_lbl");
+        appendMeetingMsg(ch, lbl, m.text);
+      }
+    })();
   } else if (ev === "devices_updated") {
     const btn = document.getElementById("ob-btn-install");
     if (btn) btn.disabled = false;

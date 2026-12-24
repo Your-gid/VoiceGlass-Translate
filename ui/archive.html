@@ -84,6 +84,7 @@
 
   <div class="head">
     <div id="arch-title" class="drag" onmousedown="if(event.button===0) ipcSend('archive_drag')">Архив созвона</div>
+    <button id="btn-arch-continue" class="btn-glass" style="padding:4px 10px;font-size:11px;white-space:nowrap;" onclick="ipcSend('archive_continue')">Продолжить встречу</button>
     <button class="win-btn" onclick="ipcSend('archive_close')">✕</button>
   </div>
 
@@ -109,6 +110,8 @@ window.setArchiveLang = function(lang) {
   if (titleEl && !titleEl.dataset.hasRecordTitle) {
     titleEl.textContent = tr("archive_title");
   }
+  const contBtn = document.getElementById("btn-arch-continue");
+  if (contBtn) contBtn.textContent = tr("continue_call");
 };
 function ipcSend(cmd, args = {}) {
   window.ipc.postMessage(JSON.stringify({ cmd, args }));

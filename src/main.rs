@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use wry::WebViewBuilder;
 
-use audio::{install_vbcable_async, list_audio_devices, play_test_tone, start_capture, CaptureHandle};
+use audio::{install_vbcable_async, list_audio_devices, play_test_tone, start_capture, start_playback, CaptureHandle};
 use config::{load_config, load_history, save_config, save_history, AppConfig, CallRecord};
 use live::EngineController;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -252,14 +252,14 @@ fn languages_json() -> Value {
 
 fn voices_json() -> Value {
     json!([
-        {"id": "Aoede", "name": "Aoede (чистый женский)"},
-        {"id": "Kore", "name": "Kore (чёткий женский)"},
-        {"id": "Leda", "name": "Leda (мягкий женский)"},
-        {"id": "Puck", "name": "Puck (живой мужской)"},
-        {"id": "Charon", "name": "Charon (глубокий мужской)"},
-        {"id": "Fenrir", "name": "Fenrir (уверенный мужской)"},
-        {"id": "Orus", "name": "Orus (спокойный мужской)"},
-        {"id": "", "name": "Авто (клон голоса говорящего)"}
+        {"id": "Aoede", "name": "Aoede (clear female)"},
+        {"id": "Kore", "name": "Kore (crisp female)"},
+        {"id": "Leda", "name": "Leda (soft female)"},
+        {"id": "Puck", "name": "Puck (lively male)"},
+        {"id": "Charon", "name": "Charon (deep male)"},
+        {"id": "Fenrir", "name": "Fenrir (confident male)"},
+        {"id": "Orus", "name": "Orus (calm male)"},
+        {"id": "", "name": "Auto (speaker voice clone)"}
     ])
 }
 
@@ -302,6 +302,12 @@ fn main() {
     let engine = Arc::new(EngineController::new(emit.clone()));
     let proxy_ipc = proxy.clone();
     let saved_defaults: Arc<Mutex<Option<policy::SavedDefaults>>> = Arc::new(Mutex::new(None));
+    {
+        let inv_boot = list_audio_devices();
+        if inv_boot.has_virtual_cable && inv_boot.has_second_cable {
+            *saved_defaults.lock().unwrap() = Some(policy::switch_to_virtual_defaults());
+        }
+    }
     let archive_state: Arc<Mutex<Option<(tao::window::Window, wry::WebView)>>> = Arc::new(Mutex::new(None));
     let selected_call: Arc<Mutex<Option<CallRecord>>> = Arc::new(Mutex::new(None));
 
@@ -315,19 +321,41 @@ fn main() {
         let pm = preview_mic_lvl.clone();
         let ps = preview_sys_lvl.clone();
         let pc = preview_caps.clone();
+        let is_virtual = |n: &str| {
+            let low = n.to_lowercase();
+            low.contains("cable") || low.contains("hi-fi")
+        };
         move |cfg: &AppConfig| {
             let mut guard = pc.lock().unwrap();
             guard.0 = None;
             guard.1 = None;
             let inv = list_audio_devices();
-            let mic_dev = cfg.mic.input_device.clone().or(inv.default_mic);
-            let sys_dev = cfg.sys.input_device.clone().or(inv.default_loopback);
+            let mic_dev = cfg.mic.input_device.clone().or_else(|| {
+                inv.default_mic.as_ref().filter(|n| !is_virtual(n)).cloned()
+                    .or_else(|| inv.mics.iter().find(|d| !is_virtual(&d.name)).map(|d| d.name.clone()))
+                    .or_else(|| inv.default_mic.clone())
+            });
+            let sys_dev = cfg.sys.input_device.clone().or(inv.default_loopback.clone());
+            let (mic_pb, sys_pb) = if inv.has_virtual_cable && inv.has_second_cable {
+                let m_out = cfg.mic.output_device.clone().or(inv.default_mic_out.clone());
+                let s_out = cfg.sys.output_device.clone().or_else(|| {
+                    inv.default_out.as_ref().filter(|n| !is_virtual(n)).cloned()
+                        .or_else(|| inv.outputs.iter().find(|d| !is_virtual(&d.name)).map(|d| d.name.clone()))
+                        .or_else(|| inv.default_out.clone())
+                });
+                (
+                    start_playback(m_out.as_deref()).ok().map(|pb| (Arc::new(pb), Arc::new(AtomicBool::new(false)))),
+                    start_playback(s_out.as_deref()).ok().map(|pb| (Arc::new(pb), Arc::new(AtomicBool::new(false)))),
+                )
+            } else {
+                (None, None)
+            };
             let (tx1, _rx1) = mpsc::channel(4);
             let (tx2, _rx2) = mpsc::channel(4);
-            if let Ok(h1) = start_capture(mic_dev.as_deref(), false, Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), pm.clone(), tx1, None) {
+            if let Ok(h1) = start_capture(mic_dev.as_deref(), false, Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), pm.clone(), tx1, mic_pb) {
                 guard.0 = Some(h1);
             }
-            if let Ok(h2) = start_capture(sys_dev.as_deref(), true, Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), ps.clone(), tx2, None) {
+            if let Ok(h2) = start_capture(sys_dev.as_deref(), true, Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), ps.clone(), tx2, sys_pb) {
                 guard.1 = Some(h2);
             }
         }
@@ -459,7 +487,7 @@ fn main() {
                                     let _ = awv.evaluate_script(&js);
                                 } else {
                                     let aw = WindowBuilder::new()
-                                        .with_title("VoiceGlass · Архив")
+                                        .with_title("VoiceGlass · Archive")
                                         .with_window_icon(app_icon.clone())
                                         .with_inner_size(LogicalSize::new(390.0, 520.0))
                                         .with_min_inner_size(LogicalSize::new(280.0, 300.0))
@@ -520,6 +548,15 @@ fn main() {
                         "archive_close" => {
                             *archive_state.lock().unwrap() = None;
                         }
+                        "archive_continue" => {
+                            if let Some(ref rec) = *selected_call.lock().unwrap() {
+                                let rec_c = rec.clone();
+                                engine.set_seed_call(Some(rec_c.clone()));
+                                *archive_state.lock().unwrap() = None;
+                                let _ = proxy.send_event(UserEvent::BringToFront);
+                                emit("continue_call", json!({ "messages": rec_c.messages }));
+                            }
+                        }
                         "save_settings" => {
                             if let Ok(new_cfg) = serde_json::from_value::<AppConfig>(args) {
                                 *cfg_arc.lock().unwrap() = new_cfg.clone();
@@ -535,7 +572,7 @@ fn main() {
                             match play_test_tone(dev) {
                                 Ok(_) => reply = Some(json!({ "ok": true })),
                                 Err(e) => {
-                                    emit("error", json!({ "message": format!("Тест выхода: {e}") }));
+                                    emit("error", json!({ "message": format!("Output test: {e}") }));
                                     reply = Some(json!({ "ok": false }));
                                 }
                             }
@@ -549,8 +586,14 @@ fn main() {
                             std::thread::sleep(std::time::Duration::from_millis(80));
                             let mut c = cfg_arc.lock().unwrap().clone();
                             let inv = list_audio_devices();
+                            let is_virtual = |n: &str| {
+                                let low = n.to_lowercase();
+                                low.contains("cable") || low.contains("hi-fi")
+                            };
                             if c.mic.input_device.is_none() {
-                                c.mic.input_device = inv.default_mic.clone();
+                                c.mic.input_device = inv.default_mic.as_ref().filter(|n| !is_virtual(n)).cloned()
+                                    .or_else(|| inv.mics.iter().find(|d| !is_virtual(&d.name)).map(|d| d.name.clone()))
+                                    .or_else(|| inv.default_mic.clone());
                             }
                             if c.mic.output_device.is_none() {
                                 c.mic.output_device = inv.default_mic_out.clone();
@@ -559,18 +602,16 @@ fn main() {
                                 c.sys.input_device = inv.default_loopback.clone();
                             }
                             if c.sys.output_device.is_none() {
-                                c.sys.output_device = inv.default_out.clone();
+                                c.sys.output_device = inv.default_out.as_ref().filter(|n| !is_virtual(n)).cloned()
+                                    .or_else(|| inv.outputs.iter().find(|d| !is_virtual(&d.name)).map(|d| d.name.clone()))
+                                    .or_else(|| inv.default_out.clone());
                             }
-                            if inv.has_virtual_cable && inv.has_second_cable {
+                            if inv.has_virtual_cable && inv.has_second_cable && saved_defaults.lock().unwrap().is_none() {
                                 *saved_defaults.lock().unwrap() = Some(policy::switch_to_virtual_defaults());
                             }
                             match engine.start(c) {
                                 Ok(_) => reply = Some(json!({ "ok": true })),
                                 Err(e) => {
-                                    if let Some(sd) = saved_defaults.lock().unwrap().take() {
-                                        let c2 = cfg_arc.lock().unwrap().clone();
-                                        policy::restore_defaults(sd, c2.mic.input_device.as_deref(), c2.sys.output_device.as_deref());
-                                    }
                                     emit("error", json!({ "message": e }));
                                     reply = Some(json!({ "ok": false }));
                                 }
@@ -579,9 +620,6 @@ fn main() {
                         "stop_engine" => {
                             engine.stop();
                             let c = cfg_arc.lock().unwrap().clone();
-                            if let Some(sd) = saved_defaults.lock().unwrap().take() {
-                                policy::restore_defaults(sd, c.mic.input_device.as_deref(), c.sys.output_device.as_deref());
-                            }
                             start_preview(&c);
                             reply = Some(json!({ "ok": true }));
                         }
